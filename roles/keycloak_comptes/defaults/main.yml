@@ -42,8 +42,9 @@ kc_clients:
     secret: "{{ supervision_oidc_secret }}"
 
 # Client public de kubectl (kubelogin) : connexion des personnes au cluster
-# Kubernetes. Public, car le secret serait sur chaque poste ; la sécurité
-# vient du code à saisir dans le navigateur (device code) et de PKCE.
+# Kubernetes. Public, car le secret serait sur chaque poste , la sécurité
+# vient de la connexion à Keycloak, double authentification comprise, 
+# et du code à usage unique (device code).
 kc_client_kubernetes: "{{ k3s_oidc_client | default('') }}"
 
 # Sécurité du realm

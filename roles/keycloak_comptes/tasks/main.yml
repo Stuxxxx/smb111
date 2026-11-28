@@ -149,7 +149,11 @@
         # kubelogin écoute sur le poste pendant la connexion par navigateur
         redirect_uris: ["http://localhost:8000", "http://localhost:18000"]
         attributes:
-          pkce.code.challenge.method: S256
+          # PKCE n'est pas imposé : kubelogin ne l'envoie pas en device code
+          # (RFC 8628 ne l'exige pas). La sécurité de ce flux vient de la
+          # connexion à Keycloak, double authentification comprise, et du code
+          # à usage unique. En flux navigateur, kubelogin utilise PKCE de lui-même.
+          pkce.code.challenge.method: ""
           # Connexion depuis rasb (sans navigateur) : code à saisir ailleurs
           oauth2.device.authorization.grant.enabled: "true"
         protocol_mappers:
