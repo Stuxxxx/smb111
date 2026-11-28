@@ -66,7 +66,11 @@
 - name: Services du cluster
   hosts: admin
   become: true
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
   roles:
+    - role: k8s_droits
+      tags: [k8s_droits, k3s]
     - role: cert_manager
       tags: [cert_manager, tls]
     - role: supervision_cluster

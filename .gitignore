@@ -1,6 +1,7 @@
 *.retry
 .vault_pass
 kubeconfig*
+!roles/*/templates/kubeconfig*.j2
 vault_bootstrap.yml
 rapports/
 wg-*.conf.example

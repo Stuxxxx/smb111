@@ -1,4 +1,4 @@
-# {{ ansible_managed }}
+# Géré par Ansible — toute modification manuelle sera écrasée
 {% set alloy_config = lookup('ansible.builtin.template', 'config.alloy.j2') %}
 # Alloy du cluster : relève les métriques du cluster et les journaux des pods,
 # et les pousse vers {{ supervision_nom }}. Un seul exemplaire suffit pour
