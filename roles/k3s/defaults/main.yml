@@ -34,3 +34,14 @@ k3s_serveur_options:
     - "oidc-username-prefix={{ k3s_oidc_prefixe }}"
     - oidc-groups-claim=groups
     - "oidc-groups-prefix={{ k3s_oidc_prefixe }}"
+  # Verrous des contrôleurs internes, allongés (par défaut : bail 15 s,
+  # renouvellement sous 10 s). pve n'a qu'un HDD, partagé par les 3 membres d'etcd :
+  # sous charge (maintenance), l'API peut mettre plus de 10 s à répondre.
+  kube-controller-manager-arg: "{{ k3s_verrous_longs }}"
+  kube-scheduler-arg: "{{ k3s_verrous_longs }}"
+  kube-cloud-controller-manager-arg: "{{ k3s_verrous_longs }}"
+
+k3s_verrous_longs:
+  - leader-elect-lease-duration=60s
+  - leader-elect-renew-deadline=40s
+  - leader-elect-retry-period=5s
