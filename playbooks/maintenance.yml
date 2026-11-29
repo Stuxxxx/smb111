@@ -16,6 +16,16 @@
 #     cluster compris, ce qui annule l'intérêt du drain nœud par nœud.
 # Leur redémarrage en attente figure dans le bilan, et check.yml le signale
 # chaque jour : il se fait à la main, à un moment annoncé.
+#
+# Nœuds Kubernetes (wiki : Kubernetes) : pve n'a qu'un disque à plateaux, que
+# se partagent les 7 VM et les 3 membres d'etcd. Sous la charge de la
+# maintenance, etcd ralentit et k3s peut redémarrer. D'où :
+#   - kubectl lancé depuis un AUTRE control-plane que le nœud en maintenance.
+#   - avant chaque nœud, l'API doit répondre et tous les nœuds être Ready.
+#   - drain relancé s'il échoue sur une coupure passagère de l'API.
+#   - après un redémarrage, attente du retour du nœud dans le cluster.
+#   - en cas d'échec, le nœud est remis en service avant d'arrêter la
+#     maintenance : un drain raté ne retire plus un worker du cluster.
 
 - name: Maintenance du parc
   hosts: all
@@ -26,6 +36,12 @@
   vars:
     maintenance_reboot: true
     maintenance_sans_redemarrage: "{{ groups.get('admin', []) + groups.get('proxmox', []) }}"
+    maintenance_k3s: "{{ inventory_hostname in groups.get('k3s', []) }}"
+    # Control-plane qui pilote le drain : jamais le nœud en maintenance lui-même
+    maintenance_pilote: >-
+      {{ groups.get('control_plane', []) | reject('equalto', inventory_hostname) | first
+         | default(inventory_hostname) }}
+    maintenance_pause_k3s: 60
 
   tasks:
     - name: Début de la maintenance de la machine
@@ -40,52 +56,107 @@
       changed_when: false
       check_mode: false
 
-    - name: Retirer le nœud du cluster (drain)
-      ansible.builtin.command:
-        cmd: >
-          kubectl drain {{ inventory_hostname }}
-          --ignore-daemonsets --delete-emptydir-data --timeout=300s
-      delegate_to: "{{ groups['control_plane'] | default([inventory_hostname]) | first }}"
-      when: inventory_hostname in groups.get('k3s', [])
-      changed_when: true
+    - name: Le cluster est sain avant d'intervenir
+      when: maintenance_k3s | bool
+      delegate_to: "{{ maintenance_pilote }}"
+      block:
+        - name: L'API du cluster répond
+          ansible.builtin.command: kubectl get --raw /readyz
+          register: maintenance_readyz
+          until: maintenance_readyz.rc == 0
+          retries: 30
+          delay: 10
+          changed_when: false
 
-    - name: Mise à jour complète
-      ansible.builtin.apt:
-        upgrade: dist
-        update_cache: true
-        autoremove: true
-      register: apt_upgrade
+        - name: Tous les nœuds sont Ready
+          ansible.builtin.command: kubectl wait --for=condition=Ready nodes --all --timeout=300s
+          changed_when: false
 
-    - name: Un redémarrage est-il nécessaire ?
-      ansible.builtin.stat:
-        path: /var/run/reboot-required
-      register: reboot_required
+    - name: Mise à jour de la machine
+      block:
+        - name: Retirer le nœud du cluster (drain)
+          ansible.builtin.command:
+            cmd: >
+              kubectl drain {{ inventory_hostname }}
+              --ignore-daemonsets --delete-emptydir-data --timeout=300s
+          delegate_to: "{{ maintenance_pilote }}"
+          when: maintenance_k3s | bool
+          register: maintenance_drain
+          until: maintenance_drain.rc == 0
+          retries: 3
+          delay: 30
+          changed_when: true
 
-    - name: Redémarrer
-      ansible.builtin.reboot:
-        reboot_timeout: 600
-      when: redemarrage_autorise
-      vars:
-        redemarrage_autorise: >-
-          {{ reboot_required.stat.exists and maintenance_reboot | bool
-             and inventory_hostname not in maintenance_sans_redemarrage }}
+        - name: Mise à jour complète
+          ansible.builtin.apt:
+            upgrade: dist
+            update_cache: true
+            autoremove: true
+          register: apt_upgrade
 
-    - name: Attendre que les services soient repartis
-      ansible.builtin.service_facts:
-      when: reboot_required.stat.exists
+        - name: Un redémarrage est-il nécessaire ?
+          ansible.builtin.stat:
+            path: /var/run/reboot-required
+          register: reboot_required
 
-    - name: Remettre le nœud en service (uncordon)
-      ansible.builtin.command:
-        cmd: kubectl uncordon {{ inventory_hostname }}
-      delegate_to: "{{ groups['control_plane'] | default([inventory_hostname]) | first }}"
-      when: inventory_hostname in groups.get('k3s', [])
-      changed_when: true
+        - name: Redémarrer
+          ansible.builtin.reboot:
+            reboot_timeout: 600
+          when: redemarrage_autorise
+          vars:
+            redemarrage_autorise: >-
+              {{ reboot_required.stat.exists and maintenance_reboot | bool
+                 and inventory_hostname not in maintenance_sans_redemarrage }}
+
+        - name: Attendre que les services soient repartis
+          ansible.builtin.service_facts:
+          when: reboot_required.stat.exists
+
+        - name: Le nœud est revenu dans le cluster
+          ansible.builtin.command: >
+            kubectl wait --for=condition=Ready node/{{ inventory_hostname }} --timeout=300s
+          delegate_to: "{{ maintenance_pilote }}"
+          when: maintenance_k3s | bool
+          changed_when: false
+
+        - name: Remettre le nœud en service (uncordon)
+          ansible.builtin.command:
+            cmd: kubectl uncordon {{ inventory_hostname }}
+          delegate_to: "{{ maintenance_pilote }}"
+          when: maintenance_k3s | bool
+          changed_when: true
+
+        - name: Laisser le cluster se stabiliser
+          ansible.builtin.pause:
+            seconds: "{{ maintenance_pause_k3s }}"
+          when: maintenance_k3s | bool
+
+      rescue:
+        - name: Remettre le nœud en service malgré l'échec
+          ansible.builtin.command:
+            cmd: kubectl uncordon {{ inventory_hostname }}
+          delegate_to: "{{ maintenance_pilote }}"
+          when: maintenance_k3s | bool
+          register: maintenance_uncordon_secours
+          until: maintenance_uncordon_secours.rc == 0
+          retries: 10
+          delay: 30
+          failed_when: false
+          changed_when: true
+
+        - name: Arrêter la maintenance
+          ansible.builtin.fail:
+            msg: >-
+              Maintenance de {{ inventory_hostname }} interrompue à la tâche
+              « {{ ansible_failed_task.name }} » : {{ ansible_failed_result.msg | default('voir le journal.') }}
+              {{ ('Nœud remis en service (uncordon).' if (maintenance_uncordon_secours.rc | default(1)) == 0
+                  else 'ATTENTION : uncordon impossible, nœud encore hors service.')
+                 if maintenance_k3s | bool else '' }}
 
     - name: Bilan de la machine
       ansible.builtin.set_fact:
         maintenance_bilan:
           paquets: "{{ paquets }}"
-          # aucun | fait | attente
           redemarrage: >-
             {{ 'aucun' if not reboot_required.stat.exists
                else ('fait' if inventory_hostname not in maintenance_sans_redemarrage
@@ -114,6 +185,7 @@
 
 # Un échec arrête le play ci-dessus (max_fail_percentage: 0) : ce bilan n'est
 # alors pas envoyé, c'est notification-echec@ qui prévient, journal à l'appui.
+
 - name: Bilan de la maintenance
   hosts: all
   gather_facts: false
