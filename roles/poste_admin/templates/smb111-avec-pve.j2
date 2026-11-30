@@ -38,6 +38,15 @@ if [ -n "${eteints[*]:-}" ]; then
   ansible all -m ansible.builtin.shell -a "for _ in \$(seq {{ (admin_reveil_attente_ntp | int / 5) | int }}); do
       [ \"\$(timedatectl show -p NTPSynchronized --value)\" = yes ] && exit 0; sleep 5; done; exit 1" \
     || echo "Heure pas encore synchronisée partout, la tâche est lancée quand même."
+  # SSH répond bien avant que sudo soit utilisable : les 7 VM démarrent sur le
+  # même disque à plateaux, et pendant quelques minutes sudo met plus que les
+  # 12 s qu'Ansible lui laisse. La tâche part quand sudo répond partout dans ce délai.
+  pret=non
+  for _ in $(seq {{ (admin_reveil_attente_become | int / 30) | int }}); do
+    if ansible all -b -m ansible.builtin.ping >/dev/null 2>&1; then pret=oui; break; fi
+    sleep 30
+  done
+  [ "$pret" = oui ] || echo "sudo ne répond pas encore partout, la tâche est lancée quand même."
 fi
 
 "$@"
