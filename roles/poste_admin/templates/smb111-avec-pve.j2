@@ -29,7 +29,16 @@ done
 
 if [ -n "${eteints[*]:-}" ]; then
   echo "Hyperviseur(s) éteint(s) : réveil avant la tâche."
-  {{ admin_reveil_commande }} || exit 1
+  # Réveil raté (souvent un seul nœud) : pas de tâche, mais ceux qui se sont
+  # réveillés sont rééteints plus bas, sinon ils resteraient allumés pour de bon
+  # (la tâche suivante les trouverait allumés et n'y toucherait plus).
+  if ! {{ admin_reveil_commande }}; then
+    echo "Réveil incomplet : tâche annulée, extinction de ceux qui ont démarré." >&2
+    reveil_rate=oui
+  fi
+fi
+
+if [ "${reveil_rate:-non}" != oui ] && [ -n "${eteints[*]:-}" ]; then
   # Les VM démarrent après l'hyperviseur : la tâche part quand toutes répondent
   ansible all -m ansible.builtin.wait_for_connection -a "timeout={{ admin_reveil_attente }}" \
     || echo "Certaines machines ne répondent pas encore, la tâche est lancée quand même."
@@ -49,15 +58,19 @@ if [ -n "${eteints[*]:-}" ]; then
   [ "$pret" = oui ] || echo "sudo ne répond pas encore partout, la tâche est lancée quand même."
 fi
 
-"$@"
-rc=$?
+if [ "${reveil_rate:-non}" = oui ]; then
+  rc=1
+else
+  "$@"
+  rc=$?
+fi
 
 # Extinction de ceux qui étaient éteints avant la tâche (arrêt ou veille)
 if [ -n "${eteints[*]:-}" ]; then
   noms=()
   for ligne in "${eteints[@]}"; do read -r nom _ <<<"$ligne"; noms+=("$nom"); done
   echo "Extinction de ${noms[*]}, éteints avant la tâche."
-  {{ admin_extinction_commande }} "${noms[@]}"
+  {{ admin_extinction_commande }} "${noms[@]}" || rc=1
 fi
 
 exit "$rc"

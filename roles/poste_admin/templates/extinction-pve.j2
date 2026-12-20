@@ -46,23 +46,72 @@ for ligne in "${cibles[@]}"; do
   fi
 done
 
+# Un nœud en cours d'arrêt est-il encore membre du cluster, vu par un nœud qui
+# reste allumé ? Il le quitte (corosync arrêté) seulement une fois ses VM
+# arrêtées. SSH, lui, peut se couper bien avant : il ne suffit pas.
+membre() {
+  local nom="$1" temoin="$2" sortie
+  sortie=$(ansible "$temoin" -b -m ansible.builtin.command -a "corosync-quorumtool -l" 2>/dev/null) \
+    || return 2
+  grep -Eq "[[:space:]]$nom([[:space:]]|$)" <<<"$sortie"
+}
+
 arretes=()
+noms_arretes=()
 for ligne in "${cibles[@]}"; do
   read -r nom ip extinction <<<"$ligne"
   [ "$extinction" = suspend ] && continue
   echo "Arrêt de $nom ($extinction)."
-  if eteindre "$nom" "$extinction"; then arretes+=("$ip"); else rc=1; fi
+  if eteindre "$nom" "$extinction"; then arretes+=("$ip"); noms_arretes+=("$nom"); else rc=1; fi
 done
-for ip in "${arretes[@]}"; do
-  for _ in $(seq 1 60); do repond "$ip" || break; sleep 3; done
+
+# Attente de la fin des arrêts AVANT toute mise en veille : un nœud mis en
+# veille pendant que l'autre arrête ses VM lui retire le quorum, et l'arrêt
+# reste bloqué (l'hyperviseur ne s'éteint jamais). Avec 7 VM sur un disque à
+# plateaux, l'arrêt dépasse largement 3 minutes.
+temoin=""
+for ligne in "${cibles[@]}"; do
+  read -r nom _ extinction <<<"$ligne"
+  [ "$extinction" = suspend ] && { temoin="$nom"; break; }
 done
+encore=()
+for i in "${!noms_arretes[@]}"; do
+  nom="${noms_arretes[$i]}"; ip="${arretes[$i]}"
+  fini=non
+  for _ in $(seq {{ (admin_extinction_attente | int / 5) | int }}); do
+    if [ -n "$temoin" ]; then
+      membre "$nom" "$temoin"
+      case $? in
+        1) fini=oui; break ;;                    # sorti du cluster : VM arrêtées
+        2) repond "$ip" || { fini=oui; break; } ;; # témoin injoignable : repli sur SSH
+      esac
+    else
+      repond "$ip" || { fini=oui; break; }
+    fi
+    sleep 5
+  done
+  if [ "$fini" = oui ]; then
+    # Derniers instants de l'arrêt, une fois corosync coupé
+    for _ in $(seq 1 24); do repond "$ip" || break; sleep 5; done
+    echo "$nom est arrêté."
+  else
+    echo "$nom ne s'est pas arrêté en {{ admin_extinction_attente }} s." >&2
+    encore+=("$nom"); rc=1
+  fi
+done
+
+veilles=()
 for ligne in "${cibles[@]}"; do
   read -r nom ip extinction <<<"$ligne"
   [ "$extinction" = suspend ] || continue
+  if [ -n "${encore[*]:-}" ]; then
+    echo "Pas de mise en veille de $nom : ${encore[*]} encore allumé(s), il garde le quorum." >&2
+    continue
+  fi
   echo "Mise en veille de $nom."
-  if eteindre "$nom" suspend; then arretes+=("$ip"); else rc=1; fi
+  if eteindre "$nom" suspend; then veilles+=("$ip"); else rc=1; fi
 done
-for ip in "${arretes[@]}"; do
+for ip in "${veilles[@]}"; do
   for _ in $(seq 1 60); do repond "$ip" || break; sleep 3; done
 done
 
