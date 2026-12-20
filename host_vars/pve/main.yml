@@ -7,3 +7,6 @@
 hyperviseur_ip_lan: "{{ pve_ip_lan }}"
 # Extinction après une tâche de nuit (smb111-avec-pve)
 wol_extinction: poweroff
+# pve se rallumait aussitôt après chaque arrêt : seule la carte réseau intégrée
+# (GLAN, eno1) garde le droit de le réveiller
+wol_reveils_coupes: [XHC, EHC1, EHC2, RP01, RP02]
