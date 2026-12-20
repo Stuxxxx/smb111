@@ -6,6 +6,9 @@
 
 # Carte de l'hyperviseur qui reçoit le paquet magique
 wol_interface: eno1
+# Sources de réveil ACPI à couper (noms de /proc/acpi/wakeup), hors carte du
+# paquet magique : certaines cartes mères se rallument sinon juste après l'arrêt
+wol_reveils_coupes: []
 # Diffusion du réseau local, où se trouvent rasb et les hyperviseurs
 wol_broadcast: 192.168.1.255
 # Port testé pour savoir si un hyperviseur a redémarré (SSH, autorisé depuis rasb)

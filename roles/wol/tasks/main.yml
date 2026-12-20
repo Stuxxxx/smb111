@@ -8,11 +8,12 @@
     owner: root
     group: root
     mode: "0644"
+  register: wol_service
 
 - name: Wake-on-LAN activé à chaque démarrage
   ansible.builtin.systemd_service:
     name: "wol-{{ wol_interface }}"
-    state: started
+    state: "{{ 'restarted' if wol_service is changed else 'started' }}"
     enabled: true
     daemon_reload: true
 
